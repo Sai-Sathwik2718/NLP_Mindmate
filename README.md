@@ -94,13 +94,25 @@ The database supports SQLite by default for simple zero-config testing and can b
 ## 🚀 Getting Started
 
 ### Quick Start (Docker Compose)
-To compile and launch both services, database schemas, and seeder data instantly:
+The stack runs MySQL 8, the FastAPI backend (NLP models baked into the image) and an Nginx container that serves the React build and proxies `/api` to the backend.
+
 ```bash
-docker-compose up --build
+# 1. Create your secrets file (never commit .env)
+cp .env.example .env        # then replace every "change-me" value
+
+# 2. Build and start everything (first build downloads PyTorch CPU + models)
+docker compose up -d --build
+
+# 3. First run only: load the FAQ knowledge base and demo accounts
+#    WARNING: seed.py drops and recreates all tables — never run it on a database with real data
+docker compose exec backend python -m backend.seed
+docker compose restart backend   # rebuild the retrieval index from the seeded FAQs
 ```
 Access the application:
-- Frontend Portal: `http://localhost:5173`
-- Backend Swagger: `http://localhost:8000/docs`
+- Web app: `http://localhost:8080`
+- API docs (Swagger): `http://localhost:8080/docs` (or the backend directly on `http://localhost:8001/docs`)
+
+Useful commands: `docker compose ps`, `docker compose logs -f backend`, `docker compose down` (add `-v` to also delete the MySQL volume).
 
 ---
 

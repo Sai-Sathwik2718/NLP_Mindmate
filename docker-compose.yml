@@ -1,64 +1,68 @@
-version: '3.8'
+# MindMate AI — production-style stack: MySQL + FastAPI + Nginx (React build)
+#
+#   docker compose up -d --build
+#
+# Secrets are read from a local `.env` file (gitignored). See `.env.example`.
+# App:      http://localhost:${FRONTEND_PORT:-8080}
+# API docs: http://localhost:${FRONTEND_PORT:-8080}/docs
 
 services:
   db:
     image: mysql:8.0
     container_name: mindmate_db
-    restart: always
-    ports:
-      - "3306:3306"
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: mindmate_root_password
-      MYSQL_DATABASE: mindmate
-      MYSQL_USER: mindmate_user
-      MYSQL_PASSWORD: mindmate_password
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-mindmate}
+      MYSQL_USER: ${MYSQL_USER:-mindmate_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    # Not published on the host: only the backend needs to reach it (and it avoids clashing with a local MySQL on 3306)
     volumes:
       - mysql_data:/var/lib/mysql
     networks:
       - mindmate_net
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pmindmate_root_password"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 15s
+      retries: 10
+      start_period: 30s
 
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    image: mindmate-backend:latest
     container_name: mindmate_backend
-    restart: always
-    ports:
-      - "8000:8000"
+    restart: unless-stopped
     environment:
-      - DATABASE_URL=mysql+pymysql://mindmate_user:mindmate_password@db:3306/mindmate
-      - SECRET_KEY=super_secret_mindmate_ai_key_for_placements_2026
-      - VECTOR_DB_TYPE=faiss
-      - REFRESH_TOKEN_EXPIRE_DAYS=30
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-mindmate_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-mindmate}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-30}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
-    volumes:
-      - backend_data:/app
     networks:
       - mindmate_net
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/', timeout=8)"]
       interval: 15s
       timeout: 10s
-      retries: 3
+      retries: 5
+      start_period: 180s
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    image: mindmate-frontend:latest
     container_name: mindmate_frontend
-    restart: always
+    restart: unless-stopped
     ports:
-      - "5173:80"
-    environment:
-      - VITE_API_URL=/api/v1
+      - "${FRONTEND_PORT:-8080}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -67,7 +71,6 @@ services:
 
 volumes:
   mysql_data:
-  backend_data:
 
 networks:
   mindmate_net:
