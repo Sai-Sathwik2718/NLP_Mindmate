@@ -1,11 +1,14 @@
-import React, { useState, useEffect } from "react";
-import { useApp } from "../context/AppContext";
-import { GlassCard } from "../components/GlassCard";
-import { EmotionBarChart, SentimentDoughnutChart } from "../components/VisualCharts";
-import { 
-  Users, Star, Shield, AlertTriangle, Trash2, UserX, UserCheck, 
-  Plus, CheckCircle, RefreshCw, Activity 
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity, AlertTriangle, BarChart3, BookOpen, Brain, Database, FileUp, MessageSquare, MessagesSquare, Plus, RefreshCw, ScrollText, Search, Smile, Star, Trash2, UserCheck, Users, UserX,
 } from "lucide-react";
+import { useApp } from "../context/AppContext";
+import { getErrorMessage } from "../lib/errors";
+import { parseServerDate } from "../lib/dates";
+import { sourceLabel } from "../lib/sources";
+import { RankedBars, SentimentBar } from "../components/charts/Breakdown";
+import { PageContainer } from "../components/layout/AppShell";
+import { Alert, Badge, Button, Card, CardHeader, ConfirmDialog, EmptyState, FullPageSpinner, PageHeader, SegmentedControl, TextArea, TextField } from "../components/ui";
 
 interface AnalyticsData {
   summary: {
@@ -54,72 +57,105 @@ interface FAQRecord {
   created_at: string;
 }
 
+type Tab = "analytics" | "users" | "faqs" | "logs";
+
+const Kpi: React.FC<{ label: string; value: React.ReactNode; hint?: string; icon: React.ReactNode }> = ({ label, value, hint, icon }) => (
+  <Card className="!p-5">
+    <div className="flex items-center justify-between">
+      <p className="text-sm font-medium text-ink-muted">{label}</p>
+      <span className="text-ink-subtle [&>svg]:h-4 [&>svg]:w-4">{icon}</span>
+    </div>
+    <p className="mt-3 text-2xl font-bold tracking-tight tabular-nums text-ink">{value}</p>
+    {hint && <p className="mt-1 text-xs text-ink-muted">{hint}</p>}
+  </Card>
+);
+
+type PendingConfirm = { kind: "user" | "faq"; id: number; label: string } | null;
+
 export const AdminPanel: React.FC = () => {
   const { api, user } = useApp();
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [faqs, setFaqs] = useState<FAQRecord[]>([]);
-  
-  // Tab control
-  const [activeTab, setActiveTab] = useState<"analytics" | "users" | "faqs" | "logs">("analytics");
-  
-  // Loading & statuses
+
+  const [activeTab, setActiveTab] = useState<Tab>("analytics");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  
+  const [confirm, setConfirm] = useState<PendingConfirm>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const [userQuery, setUserQuery] = useState("");
+  const [faqQuery, setFaqQuery] = useState("");
+
   // FAQ Form State
   const [faqCategory, setFaqCategory] = useState("");
   const [faqQuestion, setFaqQuestion] = useState("");
   const [faqAnswer, setFaqAnswer] = useState("");
   const [faqKeywords, setFaqKeywords] = useState("");
   const [submittingFaq, setSubmittingFaq] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [analyticsRes, usersRes, faqsRes] = await Promise.all([
-        api.get("/admin/analytics"),
-        api.get("/admin/users"),
-        api.get("/admin/dataset/faqs")
-      ]);
+      const [analyticsRes, usersRes, faqsRes] = await Promise.all([api.get("/admin/analytics"), api.get("/admin/users"), api.get("/admin/dataset/faqs")]);
       setAnalytics(analyticsRes.data);
       setUsers(usersRes.data);
       setFaqs(faqsRes.data);
     } catch (err) {
       console.error("Failed to load admin dataset:", err);
+      setLoadError(getErrorMessage(err, "Couldn't load admin data."));
     } finally {
       setLoading(false);
     }
-  };
+  }, [api]);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
-  const triggerMsg = (type: "success" | "error", text: string) => {
-    setActionMsg({ type, text });
-    setTimeout(() => setActionMsg(null), 3000);
-  };
+  useEffect(() => {
+    if (!actionMsg) return;
+    const t = setTimeout(() => setActionMsg(null), 4000);
+    return () => clearTimeout(t);
+  }, [actionMsg]);
+
+  const triggerMsg = (type: "success" | "error", text: string) => setActionMsg({ type, text });
 
   // User Actions
   const handleToggleSuspend = async (userId: number, currentStatus: boolean) => {
+    setBusy(`suspend-${userId}`);
     try {
       await api.put(`/admin/users/${userId}/status`, { is_suspended: !currentStatus });
-      triggerMsg("success", `User account ${currentStatus ? "activated" : "suspended"} successfully.`);
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", err.response?.data?.detail || "Failed to update user status.");
+      triggerMsg("success", `Account ${currentStatus ? "reactivated" : "suspended"}.`);
+      await loadData();
+    } catch (err) {
+      triggerMsg("error", getErrorMessage(err, "Failed to update user status."));
+    } finally {
+      setBusy(null);
     }
   };
 
-  const handleDeleteUser = async (userId: number) => {
-    if (!window.confirm("Are you sure you want to permanently delete this user account? This deletes all associated chats.")) return;
+  const handleConfirm = async () => {
+    if (!confirm) return;
+    setBusy(`${confirm.kind}-${confirm.id}`);
     try {
-      await api.delete(`/admin/users/${userId}`);
-      triggerMsg("success", "User account deleted successfully.");
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", err.response?.data?.detail || "Failed to delete user.");
+      if (confirm.kind === "user") {
+        await api.delete(`/admin/users/${confirm.id}`);
+        triggerMsg("success", "User account deleted.");
+      } else {
+        await api.delete(`/admin/dataset/faqs/${confirm.id}`);
+        triggerMsg("success", "FAQ deleted and retrieval index updated.");
+      }
+      setConfirm(null);
+      await loadData();
+    } catch (err) {
+      triggerMsg("error", getErrorMessage(err, confirm.kind === "user" ? "Failed to delete user." : "Failed to delete FAQ."));
+      setConfirm(null);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -132,39 +168,31 @@ export const AdminPanel: React.FC = () => {
         category: faqCategory.trim(),
         question: faqQuestion.trim(),
         answer: faqAnswer.trim(),
-        keywords: faqKeywords.trim() || undefined
+        keywords: faqKeywords.trim() || undefined,
       });
-      triggerMsg("success", "FAQ added and RAG Vector space updated.");
+      triggerMsg("success", "FAQ added and retrieval index updated.");
       setFaqCategory("");
       setFaqQuestion("");
       setFaqAnswer("");
       setFaqKeywords("");
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", err.response?.data?.detail || "Failed to add FAQ.");
+      await loadData();
+    } catch (err) {
+      triggerMsg("error", getErrorMessage(err, "Failed to add FAQ."));
     } finally {
       setSubmittingFaq(false);
     }
   };
 
-  const handleDeleteFaq = async (faqId: number) => {
-    if (!window.confirm("Delete this FAQ guide and rebuild the index?")) return;
-    try {
-      await api.delete(`/admin/dataset/faqs/${faqId}`);
-      triggerMsg("success", "FAQ deleted and RAG Vector index updated.");
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", err.response?.data?.detail || "Failed to delete FAQ.");
-    }
-  };
-
   const handleRetrainRAG = async () => {
+    setBusy("retrain");
     try {
       await api.post("/admin/dataset/retrain");
-      triggerMsg("success", "RAG Vector embeddings rebuild triggered successfully.");
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", "Failed to trigger retraining.");
+      triggerMsg("success", "Retrieval index rebuild triggered.");
+      await loadData();
+    } catch (err) {
+      triggerMsg("error", getErrorMessage(err, "Failed to trigger retraining."));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -173,418 +201,307 @@ export const AdminPanel: React.FC = () => {
     if (!file) return;
     const formData = new FormData();
     formData.append("file", file);
+    setBusy("upload");
     try {
-      await api.post("/admin/dataset/upload", formData, {
-        headers: { "Content-Type": "multipart/form-data" }
-      });
-      triggerMsg("success", "Bulk dataset uploaded and index rebuilt successfully!");
-      loadData();
-    } catch (err: any) {
-      triggerMsg("error", err.response?.data?.detail || "Failed bulk upload.");
+      await api.post("/admin/dataset/upload", formData, { headers: { "Content-Type": "multipart/form-data" } });
+      triggerMsg("success", `“${file.name}” uploaded and index rebuilt.`);
+      await loadData();
+    } catch (err) {
+      triggerMsg("error", getErrorMessage(err, "Bulk upload failed."));
+    } finally {
+      setBusy(null);
+      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
-  if (loading && !analytics) {
-    return (
-      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center dark:bg-slate-950 bg-slate-50">
-        <span className="w-10 h-10 border-4 border-indigo-500/20 border-t-indigo-500 rounded-full animate-spin" />
-      </div>
-    );
-  }
+  const filteredUsers = useMemo(() => {
+    const q = userQuery.trim().toLowerCase();
+    return q ? users.filter((u) => `${u.username} ${u.email} ${u.role}`.toLowerCase().includes(q)) : users;
+  }, [users, userQuery]);
+
+  const filteredFaqs = useMemo(() => {
+    const q = faqQuery.trim().toLowerCase();
+    return q ? faqs.filter((f) => `${f.category} ${f.question} ${f.answer} ${f.keywords ?? ""}`.toLowerCase().includes(q)) : faqs;
+  }, [faqs, faqQuery]);
+
+  const sourceData = useMemo(() => {
+    const out: Record<string, number> = {};
+    // Several backend sources share a label (e.g. faq / faq_dataset), so sum them
+    for (const [k, v] of Object.entries(analytics?.charts.sources ?? {})) {
+      const label = sourceLabel(k) ?? k;
+      out[label] = (out[label] ?? 0) + v;
+    }
+    return out;
+  }, [analytics]);
+
+  if (loading && !analytics && !loadError) return <FullPageSpinner />;
+
+  const s = analytics?.summary;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 dot-grid dark:bg-slate-950 bg-slate-50 flex-1 w-full">
-      
-      {/* Title */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b dark:border-slate-850 pb-5">
-        <div>
-          <h1 className="text-2xl font-extrabold dark:text-slate-100 text-slate-900 flex items-center gap-2">
-            <Shield className="w-6 h-6 text-indigo-400" />
-            Administrative Analytics Panel
-          </h1>
-          <p className="text-xs dark:text-slate-400 text-slate-500 mt-1 leading-relaxed">
-            Monitor NLP accuracy rates, user demographics, logs, and seed RAG knowledge datasets.
-          </p>
-        </div>
-        <button
-          onClick={loadData}
-          className="shrink-0 px-4 py-2 rounded-xl border dark:border-slate-800 border-slate-200 dark:bg-slate-900/40 bg-white hover:bg-slate-100 dark:hover:bg-slate-850 text-xs font-semibold flex items-center gap-1.5 transition-all"
-        >
-          <RefreshCw className="w-3.5 h-3.5" /> Refresh Data
-        </button>
-      </div>
+    <PageContainer wide>
+      <PageHeader
+        eyebrow="Administration"
+        title="Admin console"
+        description="Monitor usage and NLP behaviour, manage accounts, and curate the knowledge base used for retrieval."
+        actions={
+          <Button variant="secondary" onClick={loadData} loading={loading} leftIcon={<RefreshCw className="h-4 w-4" />}>
+            Refresh
+          </Button>
+        }
+      />
 
-      {/* Tabs Row */}
-      <div className="flex border-b dark:border-slate-850 border-slate-200 gap-6">
-        {["analytics", "users", "faqs", "logs"].map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab as any)}
-            className={`
-              pb-4 text-xs font-bold uppercase tracking-wider transition-all border-b-2 focus:outline-none capitalize
-              ${activeTab === tab 
-                ? "border-indigo-500 text-indigo-400" 
-                : "border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-350"}
-            `}
-          >
-            {tab === "faqs" ? "RAG FAQ Dataset" : tab}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl<Tab>
+        size="md"
+        label="Admin sections"
+        value={activeTab}
+        onChange={setActiveTab}
+        className="mb-6"
+        options={[
+          { value: "analytics", label: "Analytics", icon: <BarChart3 /> },
+          { value: "users", label: `Users (${users.length})`, icon: <Users /> },
+          { value: "faqs", label: `Knowledge base (${faqs.length})`, icon: <BookOpen /> },
+          { value: "logs", label: "Activity log", icon: <ScrollText /> },
+        ]}
+      />
 
-      {/* Notification Toast */}
+      {loadError && (
+        <Alert tone="error" className="mb-6" title="Couldn't load admin data">
+          {loadError}
+        </Alert>
+      )}
       {actionMsg && (
-        <div className={`p-3 rounded-xl border text-xs flex items-center gap-2.5 max-w-xl mx-auto shadow-md leading-normal ${
-          actionMsg.type === "success" 
-            ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
-            : "bg-rose-500/10 border-rose-500/20 text-rose-400"
-        }`}>
-          <CheckCircle className="w-4 h-4 shrink-0" />
-          <span>{actionMsg.text}</span>
+        <div className="fixed bottom-5 right-5 z-[60] w-[min(26rem,calc(100vw-2.5rem))] shadow-lift">
+          <Alert tone={actionMsg.type} onDismiss={() => setActionMsg(null)}>
+            {actionMsg.text}
+          </Alert>
         </div>
       )}
 
-      {/* TABS CONTENT */}
-      {activeTab === "analytics" && analytics && (
-        <div className="space-y-8">
-          
-          {/* Summary KPIs */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
-            <GlassCard className="p-5 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl dark:bg-indigo-500/10 bg-indigo-500/5 text-indigo-500 flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-xl font-extrabold">{analytics.summary.total_users}</div>
-                <div className="text-[10px] font-semibold text-slate-500">Total Registered Users</div>
-              </div>
-            </GlassCard>
-
-            <GlassCard className="p-5 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl dark:bg-emerald-500/10 bg-emerald-500/5 text-emerald-500 flex items-center justify-center shrink-0">
-                <Activity className="w-5 h-5" style={{ width: "20px", height: "20px" }} />
-              </div>
-              <div>
-                <div className="text-xl font-extrabold">{analytics.summary.dau}</div>
-                <div className="text-[10px] font-semibold text-slate-500">Daily Active Users (DAU)</div>
-              </div>
-            </GlassCard>
-
-            <GlassCard className="p-5 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl dark:bg-amber-500/10 bg-amber-500/5 text-amber-500 flex items-center justify-center shrink-0">
-                <Star className="w-5 h-5 fill-amber-500/10" />
-              </div>
-              <div>
-                <div className="text-xl font-extrabold">{analytics.summary.avg_rating} / 5</div>
-                <div className="text-[10px] font-semibold text-slate-500">Avg Satisfaction ({analytics.summary.feedback_count} reviews)</div>
-              </div>
-            </GlassCard>
-
-            <GlassCard className="p-5 flex items-center gap-4">
-              <div className="w-10 h-10 rounded-xl dark:bg-rose-500/10 bg-rose-500/5 text-rose-500 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="text-xl font-extrabold">{analytics.summary.crisis_handled}</div>
-                <div className="text-[10px] font-semibold text-slate-500">Crisis Triggers Intervened</div>
-              </div>
-            </GlassCard>
+      {/* ANALYTICS */}
+      {activeTab === "analytics" && analytics && s && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <Kpi label="Registered users" value={s.total_users} hint={`${s.dau} active today`} icon={<Users />} />
+            <Kpi label="Conversations" value={s.total_chats} hint={`${s.weekly_chats} this week · ${s.monthly_chats} this month`} icon={<MessagesSquare />} />
+            <Kpi label="Avg. satisfaction" value={`${s.avg_rating} / 5`} hint={`${s.feedback_count} rating${s.feedback_count === 1 ? "" : "s"}`} icon={<Star />} />
+            <Kpi label="Crisis responses" value={s.crisis_handled} hint="Safety override triggered" icon={<AlertTriangle />} />
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <Kpi label="Messages" value={s.total_messages} icon={<MessageSquare />} />
+            <Kpi label="Daily active users" value={s.dau} icon={<Activity />} />
+            <Kpi label="Avg. mood (all users)" value={`${s.avg_mood} / 5`} icon={<Smile />} />
+            <Kpi label="Knowledge base" value={faqs.length} hint="FAQ articles indexed" icon={<Database />} />
           </div>
 
-          {/* Charts Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3">
-                Sentiment Distribution (User Inbounds)
-              </h3>
-              <SentimentDoughnutChart sentiments={analytics.charts.sentiments} />
-            </GlassCard>
-
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3">
-                Detected User Emotion Frequencies
-              </h3>
-              <EmotionBarChart emotions={analytics.charts.emotions} />
-            </GlassCard>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader icon={<Brain />} title="Sentiment distribution" description="Across all analysed messages" />
+              <SentimentBar data={analytics.charts.sentiments} />
+            </Card>
+            <Card>
+              <CardHeader icon={<Smile />} title="Detected emotions" description="Frequency of each emotion label" />
+              <RankedBars data={analytics.charts.emotions} emptyText="No emotion data recorded yet." />
+            </Card>
+            <Card>
+              <CardHeader icon={<BookOpen />} title="Top intents" description="Most common conversation topics" />
+              <RankedBars data={analytics.charts.intents} formatLabel={(k) => k} limit={8} emptyText="No intent entries recorded." />
+            </Card>
+            <Card>
+              <CardHeader icon={<Database />} title="Response routing" description="Which strategy produced each bot reply" />
+              <RankedBars data={sourceData} formatLabel={(k) => k} emptyText="No responses recorded yet." />
+            </Card>
           </div>
-
-          {/* Intent breakdown & response sources */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-            
-            {/* Top Intents Table */}
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-4 border-b dark:border-slate-800 pb-2.5">
-                Top Mental Health Intent Classifications
-              </h3>
-              <div className="space-y-3.5">
-                {Object.keys(analytics.charts.intents).length === 0 ? (
-                  <div className="text-center py-8 text-xs text-slate-500">No intent entries recorded.</div>
-                ) : (
-                  Object.entries(analytics.charts.intents).map(([intent, count], idx) => (
-                    <div key={intent} className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded bg-indigo-500/10 text-indigo-400 flex items-center justify-center font-bold text-[10px]">
-                          {idx + 1}
-                        </span>
-                        <span className="font-semibold text-slate-300">{intent}</span>
-                      </div>
-                      <span className="font-bold px-2 py-0.5 rounded bg-slate-900 text-slate-400 border dark:border-slate-800">{count} hits</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </GlassCard>
-
-            {/* Response Routing Sources */}
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-4 border-b dark:border-slate-800 pb-2.5">
-                Response Generation Routing Metrics
-              </h3>
-              <div className="space-y-3.5">
-                {Object.entries(analytics.charts.sources).map(([source, count]) => {
-                  const labelMap: Record<string, string> = {
-                    "crisis": "🚨 Crisis Helpline Intervention",
-                    "faq": "📖 FAQ Keyword Direct Matches",
-                    "semantic_search": "🤖 RAG Semantic Embedding Matches",
-                    "template": "📝 Intent-Emotion Templated Replies",
-                    "fallback": "🔄 Standard Conversational Fallback"
-                  };
-                  return (
-                    <div key={source} className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-slate-400">{labelMap[source] || source}</span>
-                      <span className="font-bold px-2.5 py-0.5 rounded-full dark:bg-indigo-500/10 bg-indigo-500/5 text-indigo-400 border border-indigo-500/20">{count} responses</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </GlassCard>
-          </div>
-
         </div>
       )}
 
-      {/* TAB: USERS LIST */}
+      {/* USERS */}
       {activeTab === "users" && (
-        <GlassCard className="p-6 overflow-hidden">
-          <h2 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3">
-            Registered Student & Admin Accounts
-          </h2>
+        <Card padded={false} className="animate-fade-in">
+          <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+            <div>
+              <h2 className="text-[15px] font-semibold text-ink">Accounts</h2>
+              <p className="text-sm text-ink-muted">Suspend, reactivate or remove user accounts.</p>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" />
+              <input type="search" value={userQuery} onChange={(e) => setUserQuery(e.target.value)} placeholder="Search users" aria-label="Search users" className="field-control h-9 pl-9 text-[13px]" />
+            </div>
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+            <table className="w-full min-w-[640px] text-left text-sm">
               <thead>
-                <tr className="border-b dark:border-slate-800 text-slate-500">
-                  <th className="pb-3 font-semibold">Username</th>
-                  <th className="pb-3 font-semibold">Email</th>
-                  <th className="pb-3 font-semibold">Role</th>
-                  <th className="pb-3 font-semibold">Joined Date</th>
-                  <th className="pb-3 font-semibold">Status</th>
-                  <th className="pb-3 font-semibold text-right">Actions</th>
+                <tr className="border-y border-line bg-surface-muted text-xs font-semibold uppercase tracking-wider text-ink-subtle">
+                  <th scope="col" className="px-6 py-3">User</th>
+                  <th scope="col" className="px-4 py-3">Role</th>
+                  <th scope="col" className="px-4 py-3">Joined</th>
+                  <th scope="col" className="px-4 py-3">Status</th>
+                  <th scope="col" className="px-6 py-3 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y dark:divide-slate-850 divide-slate-100">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-900/5 dark:hover:bg-slate-900/20">
-                    <td className="py-3.5 font-bold capitalize">{u.username}</td>
-                    <td className="py-3.5 text-slate-400">{u.email}</td>
-                    <td className="py-3.5">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        u.role === "admin" ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20" : "bg-slate-900 text-slate-400 border dark:border-slate-850"
-                      }`}>
-                        {u.role}
-                      </span>
+              <tbody className="divide-y divide-line">
+                {filteredUsers.map((u) => (
+                  <tr key={u.id} className="hover:bg-surface-muted/60">
+                    <td className="px-6 py-3">
+                      <p className="font-medium capitalize text-ink">{u.username}</p>
+                      <p className="text-xs text-ink-subtle">{u.email}</p>
                     </td>
-                    <td className="py-3.5 text-slate-500">
-                      {new Date(u.created_at).toLocaleDateString()}
+                    <td className="px-4 py-3">
+                      <Badge tone={u.role === "admin" ? "brand" : "neutral"}>{u.role}</Badge>
                     </td>
-                    <td className="py-3.5">
-                      <span className={`inline-flex items-center gap-1 text-[10px] font-bold ${
-                        u.is_suspended ? "text-rose-500" : "text-emerald-500"
-                      }`}>
-                        {u.is_suspended ? "Suspended" : "Active"}
-                      </span>
+                    <td className="px-4 py-3 text-ink-muted">{parseServerDate(u.created_at).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">
+                      <Badge tone={u.is_suspended ? "danger" : "success"}>{u.is_suspended ? "Suspended" : "Active"}</Badge>
                     </td>
-                    <td className="py-3.5 text-right space-x-2">
-                      {u.id !== user?.id && (
-                        <>
-                          <button
-                            onClick={() => handleToggleSuspend(u.id, u.is_suspended)}
-                            className={`p-1.5 rounded-lg border transition-all inline-flex items-center ${
-                              u.is_suspended 
-                                ? "dark:bg-emerald-500/10 border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20" 
-                                : "dark:bg-amber-500/10 border-amber-500/20 text-amber-400 hover:bg-amber-500/20"
-                            }`}
-                            title={u.is_suspended ? "Activate account" : "Suspend account"}
-                          >
-                            {u.is_suspended ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />}
-                          </button>
-                          <button
-                            onClick={() => handleDeleteUser(u.id)}
-                            className="p-1.5 rounded-lg border dark:bg-rose-500/10 border-rose-500/20 text-rose-400 hover:bg-rose-500/20 transition-all inline-flex items-center"
-                            title="Delete account"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
+                    <td className="px-6 py-3">
+                      <div className="flex justify-end gap-1.5">
+                        {u.id !== user?.id ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              loading={busy === `suspend-${u.id}`}
+                              onClick={() => handleToggleSuspend(u.id, u.is_suspended)}
+                              leftIcon={u.is_suspended ? <UserCheck className="h-3.5 w-3.5" /> : <UserX className="h-3.5 w-3.5" />}
+                            >
+                              {u.is_suspended ? "Reactivate" : "Suspend"}
+                            </Button>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              className="hover:!bg-rose-50 hover:!text-rose-600 dark:hover:!bg-rose-400/10 dark:hover:!text-rose-400"
+                              onClick={() => setConfirm({ kind: "user", id: u.id, label: u.username })}
+                              aria-label={`Delete ${u.username}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="text-xs text-ink-subtle">You</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            {filteredUsers.length === 0 && <p className="px-6 py-10 text-center text-sm text-ink-subtle">No users match “{userQuery}”.</p>}
           </div>
-        </GlassCard>
+        </Card>
       )}
 
-      {/* TAB: RAG DATASET EDIT */}
+      {/* KNOWLEDGE BASE */}
       {activeTab === "faqs" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
-          {/* Add FAQ form */}
-          <div className="lg:col-span-1">
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3 flex items-center justify-between flex-wrap gap-2">
-                <span>Add FAQ / Guide</span>
-                <div className="flex items-center gap-2">
-                  <label className="cursor-pointer px-2 py-1 rounded bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/25 flex items-center gap-1 hover:bg-emerald-500/20 transition-all">
-                    Upload CSV/JSON
-                    <input type="file" accept=".csv,.json" onChange={handleFileUpload} className="hidden" />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleRetrainRAG}
-                    className="px-2 py-1 rounded bg-indigo-500/10 text-indigo-400 text-[10px] font-bold border border-indigo-500/25 flex items-center gap-1 hover:bg-indigo-500/20 transition-all focus:outline-none"
-                    title="Force embeddings refresh"
-                  >
-                    <RefreshCw className="w-3 h-3" /> Rebuild
-                  </button>
-                </div>
-              </h3>
-
+        <div className="grid gap-6 animate-fade-in lg:grid-cols-3">
+          <div className="space-y-6 lg:col-span-1">
+            <Card>
+              <CardHeader icon={<Plus />} title="Add an FAQ" description="New entries are indexed for retrieval immediately" />
               <form onSubmit={handleAddFaq} className="space-y-4">
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Category</label>
-                  <input
-                    type="text"
-                    required
-                    value={faqCategory}
-                    onChange={(e) => setFaqCategory(e.target.value)}
-                    placeholder="Stress, Sleep, Career..."
-                    className="w-full px-3 py-2.5 rounded-xl dark:bg-slate-950/60 bg-slate-100 border dark:border-slate-850 border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 text-xs dark:text-slate-100 text-slate-900 placeholder-slate-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Question</label>
-                  <input
-                    type="text"
-                    required
-                    value={faqQuestion}
-                    onChange={(e) => setFaqQuestion(e.target.value)}
-                    placeholder="How do I beat final exam stress?"
-                    className="w-full px-3 py-2.5 rounded-xl dark:bg-slate-950/60 bg-slate-100 border dark:border-slate-850 border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 text-xs dark:text-slate-100 text-slate-900 placeholder-slate-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Answer (RAG Source Text)</label>
-                  <textarea
-                    required
-                    rows={5}
-                    value={faqAnswer}
-                    onChange={(e) => setFaqAnswer(e.target.value)}
-                    placeholder="Break study blocks into Pomodoro sessions... get plenty of rest..."
-                    className="w-full px-3 py-2.5 rounded-xl dark:bg-slate-950/60 bg-slate-100 border dark:border-slate-850 border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 text-xs dark:text-slate-100 text-slate-900 placeholder-slate-500 resize-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Keywords (Comma Separated)</label>
-                  <input
-                    type="text"
-                    value={faqKeywords}
-                    onChange={(e) => setFaqKeywords(e.target.value)}
-                    placeholder="exam, studies, midterms"
-                    className="w-full px-3 py-2.5 rounded-xl dark:bg-slate-950/60 bg-slate-100 border dark:border-slate-850 border-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 text-xs dark:text-slate-100 text-slate-900 placeholder-slate-500"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submittingFaq}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 text-white font-semibold text-xs shadow-md shadow-indigo-600/10 flex items-center justify-center gap-1.5 focus:outline-none"
-                >
-                  <Plus className="w-4 h-4" /> Add FAQ Card
-                </button>
+                <TextField label="Category" required minLength={2} maxLength={50} value={faqCategory} onChange={(e) => setFaqCategory(e.target.value)} placeholder="Stress, Sleep, Career…" />
+                <TextField label="Question" required minLength={5} maxLength={255} value={faqQuestion} onChange={(e) => setFaqQuestion(e.target.value)} placeholder="How do I manage exam stress?" />
+                <TextArea label="Answer" required minLength={5} rows={5} value={faqAnswer} onChange={(e) => setFaqAnswer(e.target.value)} placeholder="Break study time into focused blocks…" />
+                <TextField label="Keywords" hint="Comma separated, optional" value={faqKeywords} onChange={(e) => setFaqKeywords(e.target.value)} placeholder="exam, studies, midterms" />
+                <Button type="submit" loading={submittingFaq} className="w-full" leftIcon={<Plus className="h-4 w-4" />}>
+                  Add FAQ
+                </Button>
               </form>
-            </GlassCard>
-          </div>
-
-          {/* FAQs List Table */}
-          <div className="lg:col-span-2">
-            <GlassCard className="p-6">
-              <h3 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3">
-                Wellness Guides FAQ Catalog ({faqs.length} articles)
-              </h3>
-              
-              <div className="space-y-4 max-h-[34rem] overflow-y-auto pr-2">
-                {faqs.map((faq) => (
-                  <div
-                    key={faq.id}
-                    className="p-4 rounded-xl dark:bg-slate-950/40 bg-slate-100/50 border dark:border-slate-850 border-slate-200 flex justify-between gap-4"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded text-[9px] font-bold bg-indigo-500/15 text-indigo-400 border border-indigo-500/20 uppercase tracking-wider">
-                          {faq.category}
-                        </span>
-                        {faq.keywords && (
-                          <span className="text-[9px] text-slate-500">Keywords: {faq.keywords}</span>
-                        )}
-                      </div>
-                      <h4 className="font-bold text-xs dark:text-slate-250 text-slate-800 mt-2">{faq.question}</h4>
-                      <p className="text-[11px] dark:text-slate-400 text-slate-600 mt-1 leading-normal whitespace-pre-line">{faq.answer}</p>
-                    </div>
-                    <button
-                      onClick={() => handleDeleteFaq(faq.id)}
-                      className="shrink-0 p-1.5 rounded-lg border dark:bg-rose-500/10 border-rose-500/20 text-rose-400 hover:bg-rose-500/20 transition-all h-fit"
-                      title="Delete FAQ"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+            </Card>
+            <Card>
+              <CardHeader icon={<Database />} title="Dataset tools" />
+              <div className="space-y-2">
+                <input ref={fileRef} type="file" accept=".csv,.json" onChange={handleFileUpload} className="sr-only" id="faq-upload" />
+                <Button variant="secondary" className="w-full" loading={busy === "upload"} leftIcon={<FileUp className="h-4 w-4" />} onClick={() => fileRef.current?.click()}>
+                  Bulk upload CSV / JSON
+                </Button>
+                <Button variant="secondary" className="w-full" loading={busy === "retrain"} leftIcon={<RefreshCw className="h-4 w-4" />} onClick={handleRetrainRAG}>
+                  Rebuild retrieval index
+                </Button>
               </div>
-            </GlassCard>
+            </Card>
           </div>
 
+          <Card className="lg:col-span-2" padded={false}>
+            <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+              <div>
+                <h2 className="text-[15px] font-semibold text-ink">FAQ catalog</h2>
+                <p className="text-sm text-ink-muted">
+                  {filteredFaqs.length} of {faqs.length} articles
+                </p>
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" />
+                <input type="search" value={faqQuery} onChange={(e) => setFaqQuery(e.target.value)} placeholder="Search FAQs" aria-label="Search FAQs" className="field-control h-9 pl-9 text-[13px]" />
+              </div>
+            </div>
+            {filteredFaqs.length === 0 ? (
+              <EmptyState compact icon={<BookOpen />} title={faqs.length ? "No FAQs match your search" : "The knowledge base is empty"} description={faqs.length ? undefined : "Add an FAQ or upload a dataset to get started."} />
+            ) : (
+              <ul className="max-h-[40rem] divide-y divide-line overflow-y-auto border-t border-line scrollbar-thin">
+                {filteredFaqs.map((faq) => (
+                  <li key={faq.id} className="flex gap-4 px-5 py-4 sm:px-6">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="brand">{faq.category}</Badge>
+                        {faq.keywords && <span className="truncate text-xs text-ink-subtle">{faq.keywords}</span>}
+                      </div>
+                      <p className="mt-2 text-sm font-semibold text-ink">{faq.question}</p>
+                      <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-ink-muted">{faq.answer}</p>
+                    </div>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="shrink-0 hover:!bg-rose-50 hover:!text-rose-600 dark:hover:!bg-rose-400/10 dark:hover:!text-rose-400"
+                      onClick={() => setConfirm({ kind: "faq", id: faq.id, label: faq.question })}
+                      aria-label="Delete FAQ"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
         </div>
       )}
 
-      {/* TAB: SYSTEM AUDIT LOGS */}
+      {/* ACTIVITY LOG */}
       {activeTab === "logs" && analytics && (
-        <GlassCard className="p-6">
-          <h2 className="text-xs font-bold dark:text-slate-350 text-slate-700 uppercase tracking-wider mb-6 border-b dark:border-slate-800 pb-3">
-            System Security & Activity Audit Log Feed
-          </h2>
-          <div className="space-y-3 font-mono text-[10px] leading-relaxed max-h-[30rem] overflow-y-auto">
-            {analytics.activity_feed.map((log) => (
-              <div
-                key={log.id}
-                className="p-3 rounded bg-slate-900/60 dark:bg-slate-950/60 border dark:border-slate-850 border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-              >
-                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                  <span className="text-slate-500">[{log.time}]</span>
-                  <span className="text-indigo-400 capitalize font-semibold">{log.username}:</span>
-                  <span className="text-slate-400 uppercase font-bold shrink-0">{log.action}</span>
-                  <span className="text-slate-300 font-sans">{log.details}</span>
-                </div>
-              </div>
-            ))}
+        <Card padded={false} className="animate-fade-in">
+          <div className="p-5 sm:p-6">
+            <h2 className="text-[15px] font-semibold text-ink">Activity log</h2>
+            <p className="text-sm text-ink-muted">Recent account and system events</p>
           </div>
-        </GlassCard>
+          {analytics.activity_feed.length === 0 ? (
+            <EmptyState compact icon={<ScrollText />} title="No activity recorded yet" />
+          ) : (
+            <ul className="max-h-[36rem] divide-y divide-line overflow-y-auto border-t border-line scrollbar-thin">
+              {analytics.activity_feed.map((log) => (
+                <li key={log.id} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-center sm:gap-4 sm:px-6">
+                  <span className="shrink-0 font-mono text-xs text-ink-subtle sm:w-40">{log.time}</span>
+                  <span className="shrink-0 text-sm font-medium capitalize text-ink sm:w-32">{log.username}</span>
+                  <Badge className="w-fit shrink-0 font-mono uppercase">{log.action}</Badge>
+                  <span className="min-w-0 text-sm text-ink-muted">{log.details}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       )}
 
-    </div>
+      <ConfirmDialog
+        open={confirm !== null}
+        title={confirm?.kind === "user" ? `Delete ${confirm.label}'s account?` : "Delete this FAQ?"}
+        description={
+          confirm?.kind === "user"
+            ? "This permanently deletes the account and all of its conversations. This can't be undone."
+            : "The article will be removed and the retrieval index rebuilt."
+        }
+        confirmLabel={confirm?.kind === "user" ? "Delete account" : "Delete FAQ"}
+        loading={busy !== null && busy.startsWith(confirm?.kind ?? "__")}
+        onConfirm={handleConfirm}
+        onCancel={() => setConfirm(null)}
+      />
+    </PageContainer>
   );
 };
 

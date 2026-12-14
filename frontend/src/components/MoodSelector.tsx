@@ -1,125 +1,104 @@
-import React, { useState } from "react";
-import { useApp } from "../context/AppContext";
-import { AlertCircle, CheckCircle } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { useLogMood } from "../hooks/useMood";
+import { getErrorMessage } from "../lib/errors";
+import { MOODS } from "../lib/mood";
+import { Alert, Button, TextArea } from "./ui";
 
 interface MoodSelectorProps {
   onLoggedSuccess?: () => void;
+  /** Smaller layout for dashboard cards */
+  compact?: boolean;
 }
 
-const MOODS = [
-  { score: 1, label: "Sad", emoji: "😢", color: "text-blue-500 bg-blue-500/10 border-blue-500/30" },
-  { score: 2, label: "Anxious", emoji: "😰", color: "text-amber-500 bg-amber-500/10 border-amber-500/30" },
-  { score: 3, label: "Neutral", emoji: "😐", color: "text-slate-400 bg-slate-400/10 border-slate-400/30" },
-  { score: 4, label: "Motivated", emoji: "🙂", color: "text-indigo-400 bg-indigo-400/10 border-indigo-400/30" },
-  { score: 5, label: "Excited", emoji: "😄", color: "text-emerald-500 bg-emerald-500/10 border-emerald-500/30" },
-];
+const NOTE_LIMIT = 500;
 
-export const MoodSelector: React.FC<MoodSelectorProps> = ({ onLoggedSuccess }) => {
-  const { api } = useApp();
-  const [selectedMood, setSelectedMood] = useState<number>(3);
-  const [notes, setNotes] = useState<string>("");
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [statusMsg, setStatusMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+export const MoodSelector: React.FC<MoodSelectorProps> = ({ onLoggedSuccess, compact = false }) => {
+  const logMood = useLogMood();
+  const [selectedMood, setSelectedMood] = useState<number | null>(null);
+  const [notes, setNotes] = useState("");
+  const [status, setStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  useEffect(() => {
+    if (status?.type !== "success") return;
+    const t = setTimeout(() => setStatus(null), 3500);
+    return () => clearTimeout(t);
+  }, [status]);
+
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true);
-    setStatusMsg(null);
-
-    try {
-      await api.post("/mood", {
-        mood_score: selectedMood,
-        notes: notes.trim() || undefined,
-      });
-
-      setStatusMsg({ type: "success", text: "Mood recorded! Your mental health trends have been updated." });
-      setNotes("");
-      
-      // Auto clear message after 3 seconds
-      setTimeout(() => setStatusMsg(null), 3000);
-      
-      if (onLoggedSuccess) {
-        onLoggedSuccess();
-      }
-    } catch (err: any) {
-      console.error("Failed to log mood:", err);
-      setStatusMsg({ type: "error", text: err.response?.data?.detail || "Failed to save mood log." });
-    } finally {
-      setIsSubmitting(false);
+    if (!selectedMood) {
+      setStatus({ type: "error", text: "Choose how you're feeling first." });
+      return;
     }
+    setStatus(null);
+    logMood.mutate(
+      { mood_score: selectedMood, notes: notes.trim() || undefined },
+      {
+        onSuccess: () => {
+          const label = MOODS.find((m) => m.score === selectedMood)?.label.toLowerCase();
+          setStatus({ type: "success", text: `Check-in saved — feeling ${label}. Your trends are updated.` });
+          setNotes("");
+          setSelectedMood(null);
+          onLoggedSuccess?.();
+        },
+        onError: (err) => setStatus({ type: "error", text: getErrorMessage(err, "Couldn't save your check-in.") }),
+      }
+    );
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      <div>
-        <label className="block text-sm font-semibold text-slate-400 mb-4 text-center">
-          How are you feeling right now?
-        </label>
-        
-        {/* Emoji selection grid */}
-        <div className="grid grid-cols-5 gap-3">
+    <form onSubmit={handleSubmit} className="space-y-5">
+      <fieldset>
+        <legend className="mb-3 text-sm font-medium text-ink">How are you feeling right now?</legend>
+        <div className="grid grid-cols-5 gap-2" role="radiogroup">
           {MOODS.map((m) => {
             const isSelected = selectedMood === m.score;
+            const Icon = m.icon;
             return (
               <button
                 key={m.score}
                 type="button"
+                role="radio"
+                aria-checked={isSelected}
+                aria-label={`${m.label} — ${m.description}`}
                 onClick={() => setSelectedMood(m.score)}
-                className={`
-                  flex flex-col items-center justify-center p-3 rounded-2xl border transition-all duration-300
-                  ${isSelected 
-                    ? `${m.color} scale-105 ring-2 ring-indigo-500/20 shadow-lg dark:bg-slate-800/80 bg-slate-100` 
-                    : "border-transparent bg-slate-900/20 hover:bg-slate-900/40 text-slate-400 hover:scale-102"}
-                `}
+                className={`group flex flex-col items-center justify-center gap-1.5 rounded-2xl border transition-all duration-150 ${compact ? "px-1 py-3" : "px-2 py-4"} ${
+                  isSelected ? `${m.chip} shadow-soft` : "border-line bg-surface text-ink-subtle hover:border-line-strong hover:bg-surface-muted hover:text-ink-muted"
+                }`}
               >
-                <span className="text-3xl mb-1 filter drop-shadow-sm select-none">{m.emoji}</span>
-                <span className="text-xs font-medium">{m.label}</span>
+                <Icon className={`${compact ? "h-6 w-6" : "h-7 w-7"} transition-transform duration-150 ${isSelected ? "scale-110" : "group-hover:scale-105"}`} strokeWidth={1.75} />
+                <span className="text-[11px] font-semibold sm:text-xs">{m.label}</span>
               </button>
             );
           })}
         </div>
-      </div>
+      </fieldset>
 
-      {/* Optional journal notes */}
-      <div>
-        <label htmlFor="notes" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-          Add a brief note (What's on your mind?)
-        </label>
-        <textarea
-          id="notes"
-          rows={3}
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Studying is going hard today... or felt lonely at lunch..."
-          className="w-full px-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 placeholder-slate-500 text-sm resize-none"
-        />
-      </div>
+      <TextArea
+        label={
+          <>
+            Add a note <span className="font-normal text-ink-subtle">(optional)</span>
+          </>
+        }
+        rows={compact ? 2 : 3}
+        maxLength={NOTE_LIMIT}
+        value={notes}
+        onChange={(e) => setNotes(e.target.value)}
+        placeholder="What's on your mind? e.g. a tough lab, a good chat with a friend…"
+        hint={notes.length > NOTE_LIMIT * 0.8 ? `${NOTE_LIMIT - notes.length} characters left` : "Notes are private to your account."}
+      />
 
-      {/* Form status notification */}
-      {statusMsg && (
-        <div className={`p-3 rounded-xl flex items-start gap-2.5 text-sm leading-snug border ${
-          statusMsg.type === "success" 
-            ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
-            : "bg-rose-500/10 border-rose-500/20 text-rose-400"
-        }`}>
-          {statusMsg.type === "success" ? <CheckCircle className="w-5 h-5 shrink-0" /> : <AlertCircle className="w-5 h-5 shrink-0" />}
-          <span>{statusMsg.text}</span>
-        </div>
+      {status && (
+        <Alert tone={status.type} onDismiss={() => setStatus(null)}>
+          {status.text}
+        </Alert>
       )}
 
-      {/* Submission Button */}
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="w-full py-3 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 text-white font-medium text-sm transition-all duration-300 shadow-md shadow-indigo-600/10 hover:shadow-indigo-600/20 focus:outline-none flex items-center justify-center gap-2"
-      >
-        {isSubmitting ? (
-          <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-        ) : (
-          "Save Mood Log"
-        )}
-      </button>
+      <Button type="submit" loading={logMood.isPending} disabled={!selectedMood} className="w-full">
+        Save check-in
+      </Button>
     </form>
   );
 };
+
 export default MoodSelector;

@@ -2,91 +2,120 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ------------------------------------------------------------------
+   Design tokens. Values are RGB triplets consumed by tailwind.config.js
+   ------------------------------------------------------------------ */
 @layer base {
+  :root {
+    color-scheme: light;
+    --c-canvas: 248 247 252;
+    --c-surface: 255 255 255;
+    --c-surface-muted: 245 244 250;
+    --c-surface-sunken: 239 237 247;
+    --c-line: 233 231 242;
+    --c-line-strong: 216 213 232;
+    --c-ink: 26 24 46;
+    --c-ink-muted: 92 89 117;
+    --c-ink-subtle: 140 137 163;
+    --c-shadow: 45 35 90;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --c-canvas: 12 12 19;
+    --c-surface: 20 20 30;
+    --c-surface-muted: 27 27 40;
+    --c-surface-sunken: 16 16 25;
+    --c-line: 38 37 54;
+    --c-line-strong: 52 51 72;
+    --c-ink: 237 236 246;
+    --c-ink-muted: 170 168 192;
+    --c-ink-subtle: 120 118 144;
+    --c-shadow: 0 0 0;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
-    @apply transition-colors duration-300;
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(130 104 230 / 0.7);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgb(130 104 230 / 0.25);
   }
 }
 
-/* Glassmorphism panel styles */
-.glass-card {
-  background: rgba(15, 23, 42, 0.55);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+@layer components {
+  /* Shared form control look */
+  .field-control {
+    @apply w-full rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm text-ink
+      placeholder:text-ink-subtle transition-[border-color,box-shadow] duration-150
+      hover:border-line-strong focus:border-brand-400 focus:outline-none focus:shadow-focus
+      disabled:cursor-not-allowed disabled:opacity-60;
+  }
+
+  .field-control[aria-invalid="true"] {
+    @apply border-rose-400 focus:border-rose-400 focus:shadow-[0_0_0_3px_rgb(244_63_94_/_0.18)];
+  }
+
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-subtle;
+  }
+
+  /* Soft lavender wash used behind hero areas */
+  .hero-wash {
+    background:
+      radial-gradient(60% 50% at 20% 0%, rgb(130 104 230 / 0.12), transparent 70%),
+      radial-gradient(50% 40% at 90% 10%, rgb(74 131 228 / 0.10), transparent 70%);
+  }
+
+  .dark .hero-wash {
+    background:
+      radial-gradient(60% 50% at 20% 0%, rgb(130 104 230 / 0.16), transparent 70%),
+      radial-gradient(50% 40% at 90% 10%, rgb(74 131 228 / 0.10), transparent 70%);
+  }
 }
 
-.glass-card-light {
-  background: rgba(255, 255, 255, 0.65);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(0, 0, 0, 0.06);
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-line-strong)) transparent;
+  }
 }
 
-.glass-input {
-  background: rgba(15, 23, 42, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.glass-input:focus {
-  border-color: rgba(99, 102, 241, 0.6);
-  box-shadow: 0 0 15px -3px rgba(99, 102, 241, 0.3);
-}
-
-/* Neon Glow Highlights */
-.glow-indigo {
-  box-shadow: 0 0 40px -10px rgba(79, 70, 229, 0.3);
-}
-
-.glow-fuchsia {
-  box-shadow: 0 0 40px -10px rgba(217, 70, 239, 0.35);
-}
-
-.glow-teal {
-  box-shadow: 0 0 45px -12px rgba(20, 184, 166, 0.3);
-}
-
-/* Custom Scrollbar */
+/* Thin, theme-aware scrollbars (WebKit) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
-
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.1);
+  background: transparent;
 }
-
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 10px;
+  background: rgb(var(--c-line-strong));
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgb(var(--c-ink-subtle));
+  background-clip: content-box;
 }
 
-/* Modern grid dot pattern background */
-.dot-grid {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0);
-  background-size: 24px 24px;
-}
-
-.dot-grid-light {
-  background-image: radial-gradient(rgba(0, 0, 0, 0.03) 1px, transparent 0);
-  background-size: 24px 24px;
-}
-
-/* Bubble animations */
-@keyframes float {
-  0% { transform: translateY(0px) rotate(0deg); }
-  50% { transform: translateY(-20px) rotate(180deg); }
-  100% { transform: translateY(0px) rotate(360deg); }
-}
-
-.animate-float-slow {
-  animation: float 25s infinite ease-in-out;
-}
-
-.animate-float-medium {
-  animation: float 18s infinite ease-in-out;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
