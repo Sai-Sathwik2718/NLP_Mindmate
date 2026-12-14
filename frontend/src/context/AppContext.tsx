@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import axios, { AxiosInstance } from "axios";
+import { useQueryClient } from "@tanstack/react-query";
 
 // User structure
-interface User {
+export interface User {
   id: number;
   username: string;
   email: string;
@@ -30,6 +31,7 @@ interface AppContextType {
   loading: boolean;
   api: AxiosInstance;
   toggleDarkMode: () => void;
+  setDarkMode: (dark: boolean) => void;
   login: (token: string, username: string, role: string) => Promise<void>;
   logout: () => void;
   setActiveChatId: (id: number | null) => void;
@@ -44,23 +46,47 @@ const apiInstance = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "/api/v1",
 });
 
+const THEME_KEY = "mm_theme";
+
+const getInitialDarkMode = (): boolean => {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved) return saved === "dark";
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  } catch {
+    return false;
+  }
+};
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem("mm_token"));
-  const [darkMode, setDarkMode] = useState<boolean>(true);
+  const [darkMode, setDarkModeState] = useState<boolean>(getInitialDarkMode);
   const [activeChatId, setActiveChatIdState] = useState<number | null>(null);
   const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   // Set active chat and sync to localStorage
-  const setActiveChatId = (id: number | null) => {
+  const setActiveChatId = useCallback((id: number | null) => {
     setActiveChatIdState(id);
     if (id) {
       localStorage.setItem("mm_active_chat", id.toString());
     } else {
       localStorage.removeItem("mm_active_chat");
     }
-  };
+  }, []);
+
+  const logout = useCallback(() => {
+    localStorage.removeItem("mm_token");
+    localStorage.removeItem("mm_active_chat");
+    setToken(null);
+    setUser(null);
+    setChatSessions([]);
+    setActiveChatIdState(null);
+    // Drop every cached per-user query so the next account never sees stale data
+    queryClient.clear();
+  }, [queryClient]);
 
   // Configure Axios Request interceptor to append JWT
   useEffect(() => {
@@ -85,8 +111,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const responseInterceptor = apiInstance.interceptors.response.use(
       (response) => response,
       (error) => {
-        if (error.response?.status === 401) {
-          // Token expired or invalid, auto logout
+        // A failed login attempt also returns 401 — that must not reset app state
+        const isLoginRequest = String(error.config?.url || "").includes("/auth/login");
+        if (error.response?.status === 401 && !isLoginRequest) {
           logout();
         }
         return Promise.reject(error);
@@ -96,20 +123,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       apiInstance.interceptors.response.eject(responseInterceptor);
     };
-  }, []);
+  }, [logout]);
 
-  // Fetch current user details on boot if token is present
+  // Fetch current user details on boot (and after login) if token is present
   useEffect(() => {
+    let cancelled = false;
+
     const bootstrap = async () => {
       if (token) {
         try {
           const res = await apiInstance.get("/auth/profile");
+          if (cancelled) return;
           setUser(res.data);
-          
+
           // Get sessions
           const chatsRes = await apiInstance.get("/chat/sessions");
+          if (cancelled) return;
           setChatSessions(chatsRes.data);
-          
+
           // Restore active chat if any
           const savedActiveChat = localStorage.getItem("mm_active_chat");
           if (savedActiveChat) {
@@ -120,75 +151,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         } catch (e) {
           console.error("Authentication bootstrap failed:", e);
-          logout();
+          if (!cancelled) logout();
         }
       }
-      setLoading(false);
+      if (!cancelled) setLoading(false);
     };
 
     bootstrap();
-  }, [token]);
+    return () => {
+      cancelled = true;
+    };
+  }, [token, logout]);
 
-  // Manage dark mode classes on root html node
+  // Manage dark mode classes on root html node and persist the preference
   useEffect(() => {
     const root = window.document.documentElement;
-    if (darkMode) {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
+    root.classList.toggle("dark", darkMode);
+    try {
+      localStorage.setItem(THEME_KEY, darkMode ? "dark" : "light");
+    } catch {
+      /* storage unavailable — preference simply won't persist */
     }
   }, [darkMode]);
 
-  const toggleDarkMode = () => {
-    setDarkMode(!darkMode);
-  };
+  const toggleDarkMode = useCallback(() => setDarkModeState((d) => !d), []);
+  const setDarkMode = useCallback((dark: boolean) => setDarkModeState(dark), []);
 
-  const login = async (newToken: string, _username: string, _role: string) => {
+  const login = useCallback(async (newToken: string, _username: string, _role: string) => {
     localStorage.setItem("mm_token", newToken);
+    // Hold route guards in a loading state until the profile has been fetched,
+    // otherwise role-based routes (e.g. /admin) would redirect before the user loads.
+    setLoading(true);
     setToken(newToken);
-    // Bootstrapped by useEffect above, which fetches user details and chats
-  };
+  }, []);
 
-  const logout = () => {
-    localStorage.removeItem("mm_token");
-    localStorage.removeItem("mm_active_chat");
-    setToken(null);
-    setUser(null);
-    setChatSessions([]);
-    setActiveChatIdState(null);
-  };
-
-  const refreshSessions = async () => {
-    if (!token) return;
+  const refreshSessions = useCallback(async () => {
+    if (!localStorage.getItem("mm_token")) return;
     try {
       const res = await apiInstance.get("/chat/sessions");
       setChatSessions(res.data);
     } catch (e) {
       console.error("Failed to refresh chat sessions list:", e);
     }
-  };
+  }, []);
 
-  return (
-    <AppContext.Provider
-      value={{
-        user,
-        token,
-        darkMode,
-        activeChatId,
-        chatSessions,
-        loading,
-        api: apiInstance,
-        toggleDarkMode,
-        login,
-        logout,
-        setActiveChatId,
-        refreshSessions,
-        setChatSessions,
-      }}
-    >
-      {children}
-    </AppContext.Provider>
+  const value = useMemo<AppContextType>(
+    () => ({
+      user,
+      token,
+      darkMode,
+      activeChatId,
+      chatSessions,
+      loading,
+      api: apiInstance,
+      toggleDarkMode,
+      setDarkMode,
+      login,
+      logout,
+      setActiveChatId,
+      refreshSessions,
+      setChatSessions,
+    }),
+    [user, token, darkMode, activeChatId, chatSessions, loading, toggleDarkMode, setDarkMode, login, logout, setActiveChatId, refreshSessions]
   );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 };
 
 export const useApp = () => {

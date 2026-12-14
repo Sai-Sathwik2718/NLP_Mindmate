@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter
 from typing import Dict, Any, List, Tuple, Optional
 import numpy as np
+from backend.config.config import settings
 
 # Try downloading NLTK dependencies with safety checks
 try:

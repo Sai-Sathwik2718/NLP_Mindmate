@@ -1,0 +1,9 @@
+# Netlify routing for the MindMate single-page app.
+#
+# API proxy: the frontend calls /api/v1/... on its own domain. Netlify cannot
+# run the FastAPI backend, so once the backend is hosted elsewhere, uncomment
+# the line below and replace the host. It must stay above the SPA fallback.
+# /api/*  https://YOUR-BACKEND-HOST/api/:splat  200
+
+# SPA fallback: serve index.html for client-side routes like /register or /chat.
+/*  /index.html  200

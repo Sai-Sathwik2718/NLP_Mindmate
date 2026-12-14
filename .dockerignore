@@ -1,0 +1,24 @@
+# Build context for the backend image is the repo root — keep it small.
+.git
+.gitignore
+venv/
+.venv/
+env/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+
+# Local databases and secrets must never be baked into an image
+*.db
+*.sqlite3
+.env
+.env.*
+
+# Not needed by the backend image
+frontend/
+node_modules/
+docs/
+api/
+nginx/
+*.md
+workspace.json

@@ -1,0 +1,8 @@
+# Host (Windows) node_modules must not overwrite the Linux install inside the image
+node_modules/
+dist/
+.env
+.env.*
+npm-debug.log*
+Dockerfile
+.dockerignore

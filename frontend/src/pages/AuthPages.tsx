@@ -1,433 +1,368 @@
 import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useForm } from "react-hook-form";
+import { ArrowLeft, Lock, Mail, MessageCircle, HeartPulse, ShieldCheck, User as UserIcon } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { Brain, Lock, User as UserIcon, Mail, AlertCircle, Eye, EyeOff } from "lucide-react";
-import { GlassCard } from "../components/GlassCard";
+import { getErrorMessage } from "../lib/errors";
+import { Alert, Button, Logo, PasswordField, TextField } from "../components/ui";
+import { ThemeToggle } from "../components/layout/Topbar";
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// --- Shared split-screen layout ---
+const AuthLayout: React.FC<{ title: string; subtitle: React.ReactNode; children: React.ReactNode; footer?: React.ReactNode }> = ({ title, subtitle, children, footer }) => (
+  <div className="flex min-h-dvh bg-canvas">
+    {/* Brand panel */}
+    <aside className="relative hidden w-[44%] max-w-[620px] flex-col justify-between overflow-hidden bg-gradient-to-br from-brand-600 via-brand-700 to-[#2d2470] p-10 text-white lg:flex xl:p-14">
+      <div aria-hidden className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-3xl" />
+      <div aria-hidden className="pointer-events-none absolute -bottom-32 -left-20 h-96 w-96 rounded-full bg-mist-400/20 blur-3xl" />
+      <Link to="/" className="relative inline-flex items-center gap-2.5 self-start">
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/15 ring-1 ring-white/25">
+          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" aria-hidden>
+            <path d="M12 20s-7-4.35-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.65 12 20 12 20Z" fill="currentColor" />
+          </svg>
+        </span>
+        <span className="text-[15px] font-bold">MindMate AI</span>
+      </Link>
+
+      <div className="relative">
+        <h2 className="max-w-md text-3xl font-bold leading-tight tracking-tight xl:text-4xl">A calmer way to check in with yourself.</h2>
+        <p className="mt-4 max-w-md text-[15px] leading-relaxed text-white/75">
+          Talk things through, track how you feel day to day, and notice patterns — all in one private space built for student life.
+        </p>
+        <ul className="mt-10 space-y-4">
+          {[
+            { icon: MessageCircle, text: "Supportive chat that understands stress, exams and homesickness" },
+            { icon: HeartPulse, text: "Daily mood check-ins with weekly and monthly trends" },
+            { icon: ShieldCheck, text: "Passwords hashed with bcrypt, sessions secured with JWT" },
+          ].map(({ icon: Icon, text }) => (
+            <li key={text} className="flex items-start gap-3 text-sm text-white/85">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/10 ring-1 ring-white/15">
+                <Icon className="h-4 w-4" />
+              </span>
+              <span className="pt-1.5">{text}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <p className="relative text-xs text-white/55">MindMate offers wellness support, not medical advice or emergency care.</p>
+    </aside>
+
+    {/* Form panel */}
+    <main className="flex flex-1 flex-col">
+      <div className="flex h-16 items-center justify-between px-5 sm:px-8">
+        <div className="lg:hidden">
+          <Logo />
+        </div>
+        <Link to="/" className="hidden items-center gap-1.5 text-sm font-medium text-ink-muted hover:text-ink lg:inline-flex">
+          <ArrowLeft className="h-4 w-4" /> Back to home
+        </Link>
+        <ThemeToggle />
+      </div>
+      <div className="flex flex-1 items-center justify-center px-5 pb-12 pt-4 sm:px-8">
+        <div className="w-full max-w-[400px] animate-fade-in">
+          <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-[28px]">{title}</h1>
+          <p className="mt-2 text-sm text-ink-muted">{subtitle}</p>
+          <div className="mt-8">{children}</div>
+          {footer && <div className="mt-8 text-center text-sm text-ink-muted">{footer}</div>}
+        </div>
+      </div>
+    </main>
+  </div>
+);
+
+const linkCls = "font-semibold text-brand-600 hover:text-brand-700 hover:underline dark:text-brand-300";
 
 // --- 1. Login Page ---
+interface LoginForm {
+  username: string;
+  password: string;
+}
+
 export const LoginPage: React.FC = () => {
   const { login, api } = useApp();
   const navigate = useNavigate();
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const location = useLocation();
+  const state = (location.state ?? {}) as { registered?: boolean; username?: string };
   const [error, setError] = useState<string | null>(null);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<LoginForm>({ defaultValues: { username: state.username ?? "", password: "" } });
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
+  const onSubmit = async ({ username, password }: LoginForm) => {
     setError(null);
-
     try {
       // FastAPI OAuth2PasswordRequestForm expects URLSearchParams
       const params = new URLSearchParams();
-      params.append("username", username);
+      params.append("username", username.trim());
       params.append("password", password);
 
       const response = await api.post("/auth/login", params, {
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
       });
 
       const { access_token, username: returnedUser, role } = response.data;
       await login(access_token, returnedUser, role);
-      
+
       // Route depending on user role
-      if (role === "admin") {
-        navigate("/admin");
-      } else {
-        navigate("/dashboard");
-      }
-    } catch (err: any) {
+      navigate(role === "admin" ? "/admin" : "/dashboard");
+    } catch (err) {
       console.error(err);
-      const detail = err.response?.data?.detail;
-      if (Array.isArray(detail)) {
-        setError(detail.map((d: any) => d.msg || JSON.stringify(d)).join(", "));
-      } else if (typeof detail === "string") {
-        setError(detail);
-      } else if (err.response?.status) {
-        setError(`Server returned error code ${err.response.status}. Please try again.`);
-      } else {
-        setError("Network connection failed. Please check your network or server URL and try again.");
-      }
-    } finally {
-      setLoading(false);
+      setError(getErrorMessage(err, "Couldn't sign you in."));
     }
   };
 
   return (
-    <div className="min-h-screen dot-grid dark:bg-slate-950 bg-slate-50 flex items-center justify-center p-4">
-      <div className="absolute top-1/4 left-1/3 w-72 h-72 rounded-full bg-indigo-500/10 blur-[80px] pointer-events-none" />
-      
-      <div className="w-full max-w-md z-10">
-        {/* Brand */}
-        <div className="flex flex-col items-center mb-6">
-          <Link to="/" className="flex items-center gap-2 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25">
-              <Brain className="w-6 h-6" />
-            </div>
-            <span className="font-extrabold text-2xl bg-gradient-to-r from-brand-500 to-indigo-400 bg-clip-text text-transparent">
-              MindMate AI
-            </span>
+    <AuthLayout
+      title="Welcome back"
+      subtitle="Sign in to continue your wellness journey."
+      footer={
+        <>
+          New to MindMate?{" "}
+          <Link to="/register" className={linkCls}>
+            Create an account
           </Link>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Campus Mental Health Support Companion</p>
-        </div>
-
-        <GlassCard className="w-full p-8">
-          <h2 className="text-xl font-bold mb-6 text-center dark:text-slate-100 text-slate-900">Welcome Back</h2>
-
-          {error && (
-            <div className="mb-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="username" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Username or Email
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <UserIcon className="w-4 h-4" />
-                </span>
-                <input
-                  id="username"
-                  type="text"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="student"
-                  className="w-full pl-10 pr-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center mb-2">
-                <label htmlFor="password" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                  Password
-                </label>
-                <Link to="/forgot-password" className="text-xs text-indigo-400 hover:underline">
-                  Forgot Password?
-                </Link>
-              </div>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <Lock className="w-4 h-4" />
-                </span>
-                <input
-                  id="password"
-                  type={showPassword ? "text" : "password"}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full pl-10 pr-10 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-500 hover:text-slate-300"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 mt-6 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 text-white font-semibold text-sm transition-all duration-300 shadow-md shadow-indigo-600/10 hover:shadow-indigo-600/20 focus:outline-none flex items-center justify-center"
-            >
-              {loading ? (
-                <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
-                "Log In"
-              )}
-            </button>
-          </form>
-
-          <div className="mt-8 text-center text-xs dark:text-slate-400 text-slate-600">
-            Don't have an account?{" "}
-            <Link to="/register" className="text-indigo-400 font-semibold hover:underline">
-              Create an Account
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        {state.registered && !error && <Alert tone="success">Account created. Sign in to get started.</Alert>}
+        {error && (
+          <Alert tone="error" onDismiss={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
+        <TextField
+          label="Username or email"
+          icon={<UserIcon />}
+          autoComplete="username"
+          placeholder="you@university.edu"
+          autoFocus={!state.username}
+          error={errors.username?.message}
+          {...register("username", { required: "Enter your username or email", validate: (v) => v.trim().length > 0 || "Enter your username or email" })}
+        />
+        <PasswordField
+          label="Password"
+          icon={<Lock />}
+          autoComplete="current-password"
+          placeholder="Your password"
+          autoFocus={!!state.username}
+          labelAction={
+            <Link to="/forgot-password" className="text-xs font-semibold text-brand-600 hover:underline dark:text-brand-300">
+              Forgot password?
             </Link>
-          </div>
-        </GlassCard>
-      </div>
-    </div>
+          }
+          error={errors.password?.message}
+          {...register("password", { required: "Enter your password" })}
+        />
+        <Button type="submit" size="lg" loading={isSubmitting} className="w-full">
+          Sign in
+        </Button>
+      </form>
+    </AuthLayout>
   );
 };
 
-
 // --- 2. Register Page ---
+interface RegisterForm {
+  username: string;
+  email: string;
+  password: string;
+  confirm: string;
+}
+
+const passwordStrength = (pw: string): { score: 0 | 1 | 2 | 3; label: string } => {
+  if (!pw) return { score: 0, label: "" };
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+  if (/\d/.test(pw) || /[^A-Za-z0-9]/.test(pw)) score++;
+  if (pw.length < 6) return { score: 1, label: "Too short" };
+  return { score: Math.max(score, 1) as 1 | 2 | 3, label: ["", "Weak", "Good", "Strong"][Math.max(score, 1)] };
+};
+
 export const RegisterPage: React.FC = () => {
   const { api } = useApp();
   const navigate = useNavigate();
-  const [username, setUsername] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+  const {
+    register,
+    handleSubmit,
+    watch,
+    formState: { errors, isSubmitting },
+  } = useForm<RegisterForm>({ mode: "onTouched" });
+  const pw = watch("password") ?? "";
+  const strength = passwordStrength(pw);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
+  const onSubmit = async (values: RegisterForm) => {
     setError(null);
-    setSuccess(null);
-
     try {
       await api.post("/auth/register", {
-        username: username.trim(),
-        email: email.trim(),
-        password: password,
+        username: values.username.trim(),
+        email: values.email.trim(),
+        password: values.password,
       });
-
-      setSuccess("Account created successfully! Redirecting to login page...");
-      setUsername("");
-      setEmail("");
-      setPassword("");
-      setTimeout(() => navigate("/login"), 2500);
-    } catch (err: any) {
+      navigate("/login", { state: { registered: true, username: values.username.trim() } });
+    } catch (err) {
       console.error(err);
-      const detail = err.response?.data?.detail;
-      if (Array.isArray(detail)) {
-        setError(detail.map((d: any) => d.msg || JSON.stringify(d)).join(", "));
-      } else if (typeof detail === "string") {
-        setError(detail);
-      } else if (err.response?.status) {
-        setError(`Server returned error code ${err.response.status}. Please check details.`);
-      } else {
-        setError("Network connection failed. Please check your network or server URL and try again.");
-      }
-    } finally {
-      setLoading(false);
+      setError(getErrorMessage(err, "Couldn't create your account."));
     }
   };
 
   return (
-    <div className="min-h-screen dot-grid dark:bg-slate-950 bg-slate-50 flex items-center justify-center p-4">
-      <div className="absolute top-1/4 left-1/3 w-72 h-72 rounded-full bg-fuchsia-500/5 blur-[80px] pointer-events-none" />
-
-      <div className="w-full max-w-md z-10">
-        <div className="flex flex-col items-center mb-6">
-          <Link to="/" className="flex items-center gap-2 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25">
-              <Brain className="w-6 h-6" />
-            </div>
-            <span className="font-extrabold text-2xl bg-gradient-to-r from-brand-500 to-indigo-400 bg-clip-text text-transparent">
-              MindMate AI
-            </span>
+    <AuthLayout
+      title="Create your account"
+      subtitle="It takes less than a minute. Your check-ins and chats stay private to you."
+      footer={
+        <>
+          Already have an account?{" "}
+          <Link to="/login" className={linkCls}>
+            Sign in
           </Link>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Campus Mental Health Support Companion</p>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        {error && (
+          <Alert tone="error" onDismiss={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
+        <TextField
+          label="Username"
+          icon={<UserIcon />}
+          autoComplete="username"
+          placeholder="e.g. priya_s"
+          autoFocus
+          error={errors.username?.message}
+          {...register("username", {
+            required: "Choose a username",
+            validate: (v) => {
+              const t = v.trim();
+              if (t.length < 3) return "Use at least 3 characters";
+              if (t.length > 50) return "Use 50 characters or fewer";
+              return true;
+            },
+          })}
+        />
+        <TextField
+          label="Email"
+          type="email"
+          icon={<Mail />}
+          autoComplete="email"
+          placeholder="you@university.edu"
+          error={errors.email?.message}
+          {...register("email", {
+            required: "Enter your email",
+            validate: (v) => EMAIL_PATTERN.test(v.trim()) || "Enter a valid email address",
+          })}
+        />
+        <div>
+          <PasswordField
+            label="Password"
+            icon={<Lock />}
+            autoComplete="new-password"
+            placeholder="At least 6 characters"
+            error={errors.password?.message}
+            {...register("password", { required: "Create a password", minLength: { value: 6, message: "Use at least 6 characters" } })}
+          />
+          {pw && !errors.password && (
+            <div className="mt-2 flex items-center gap-3" aria-live="polite">
+              <div className="flex flex-1 gap-1">
+                {[1, 2, 3].map((i) => (
+                  <span
+                    key={i}
+                    className={`h-1 flex-1 rounded-full transition-colors ${
+                      strength.score >= i ? (strength.score === 1 ? "bg-rose-400" : strength.score === 2 ? "bg-amber-400" : "bg-emerald-500") : "bg-surface-sunken"
+                    }`}
+                  />
+                ))}
+              </div>
+              <span className="w-16 text-right text-xs font-medium text-ink-muted">{strength.label}</span>
+            </div>
+          )}
         </div>
-
-        <GlassCard className="w-full p-8">
-          <h2 className="text-xl font-bold mb-6 text-center dark:text-slate-100 text-slate-900">Create Account</h2>
-
-          {error && (
-            <div className="mb-5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {success && (
-            <div className="mb-5 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{success}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="username" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Username
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <UserIcon className="w-4 h-4" />
-                </span>
-                <input
-                  id="username"
-                  type="text"
-                  required
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="student"
-                  className="w-full pl-10 pr-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="email" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Campus Email
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <Mail className="w-4 h-4" />
-                </span>
-                <input
-                  id="email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@university.edu"
-                  className="w-full pl-10 pr-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="password" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Password
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <Lock className="w-4 h-4" />
-                </span>
-                <input
-                  id="password"
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="•••••••• (Min. 6 chars)"
-                  className="w-full pl-10 pr-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 mt-6 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 text-white font-semibold text-sm transition-all duration-300 shadow-md shadow-indigo-600/10 hover:shadow-indigo-600/20 focus:outline-none flex items-center justify-center"
-            >
-              {loading ? (
-                <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
-                "Register"
-              )}
-            </button>
-          </form>
-
-          <div className="mt-8 text-center text-xs dark:text-slate-400 text-slate-600">
-            Already have an account?{" "}
-            <Link to="/login" className="text-indigo-400 font-semibold hover:underline">
-              Log In
-            </Link>
-          </div>
-        </GlassCard>
-      </div>
-    </div>
+        <PasswordField
+          label="Confirm password"
+          icon={<Lock />}
+          autoComplete="new-password"
+          placeholder="Repeat your password"
+          error={errors.confirm?.message}
+          {...register("confirm", { required: "Confirm your password", validate: (v) => v === pw || "Passwords don't match" })}
+        />
+        <Button type="submit" size="lg" loading={isSubmitting} className="w-full">
+          Create account
+        </Button>
+        <p className="text-center text-xs leading-relaxed text-ink-subtle">
+          MindMate provides wellness support and is not a substitute for professional care.
+        </p>
+      </form>
+    </AuthLayout>
   );
 };
-
 
 // --- 3. Forgot Password Page ---
 export const ForgotPasswordPage: React.FC = () => {
   const { api } = useApp();
-  const [email, setEmail] = useState("");
-  const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm<{ email: string }>();
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
+  const onSubmit = async ({ email }: { email: string }) => {
     setMsg(null);
-
     try {
-      await api.post("/auth/forgot-password", { email });
-      setMsg({ type: "success", text: "A simulation password reset request has been logged! Check the backend console." });
-      setEmail("");
-    } catch (err: any) {
+      await api.post("/auth/forgot-password", { email: email.trim() });
+      setMsg({
+        type: "success",
+        text: "Reset request received. Email delivery is simulated in this version, so contact your campus administrator if you still can't sign in.",
+      });
+      reset();
+    } catch (err) {
       console.error(err);
-      setMsg({ type: "error", text: err.response?.data?.detail || "Email address not found." });
-    } finally {
-      setLoading(false);
+      setMsg({ type: "error", text: getErrorMessage(err, "We couldn't find that email address.") });
     }
   };
 
   return (
-    <div className="min-h-screen dot-grid dark:bg-slate-950 bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-md z-10">
-        <div className="flex flex-col items-center mb-6">
-          <Link to="/" className="flex items-center gap-2 mb-2">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shadow-indigo-500/25">
-              <Brain className="w-6 h-6" />
-            </div>
-            <span className="font-extrabold text-2xl bg-gradient-to-r from-brand-500 to-indigo-400 bg-clip-text text-transparent">
-              MindMate AI
-            </span>
+    <AuthLayout
+      title="Reset your password"
+      subtitle="Enter the email you registered with and we'll start the reset process."
+      footer={
+        <>
+          Remembered it?{" "}
+          <Link to="/login" className={linkCls}>
+            Back to sign in
           </Link>
-        </div>
-
-        <GlassCard className="w-full p-8">
-          <h2 className="text-xl font-bold mb-4 text-center dark:text-slate-100 text-slate-900 font-sans">Reset Password</h2>
-          <p className="text-xs dark:text-slate-400 text-slate-600 text-center mb-6 leading-relaxed">
-            Enter your student email address and we'll simulate sending a reset authorization token.
-          </p>
-
-          {msg && (
-            <div className={`mb-5 p-3 rounded-xl border text-xs flex items-center gap-2.5 ${
-              msg.type === "success" 
-                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-400" 
-                : "bg-rose-500/10 border-rose-500/20 text-rose-400"
-            }`}>
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{msg.text}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="email" className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Campus Email
-              </label>
-              <div className="relative">
-                <span className="absolute inset-y-0 left-0 pl-3 flex items-center text-slate-500">
-                  <Mail className="w-4 h-4" />
-                </span>
-                <input
-                  id="email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@university.edu"
-                  className="w-full pl-10 pr-4 py-3 rounded-xl dark:bg-slate-950/60 bg-slate-100/50 border border-slate-800/60 dark:border-slate-800 border-slate-300 focus:outline-none focus:ring-1 focus:ring-indigo-500/40 dark:text-slate-100 text-slate-900 text-sm"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 mt-6 rounded-xl bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 text-white font-semibold text-sm transition-all duration-300 shadow-md shadow-indigo-600/10 hover:shadow-indigo-600/20 focus:outline-none flex items-center justify-center"
-            >
-              {loading ? (
-                <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
-                "Send Reset Email"
-              )}
-            </button>
-          </form>
-
-          <div className="mt-8 text-center text-xs dark:text-slate-400 text-slate-600">
-            Remembered your password?{" "}
-            <Link to="/login" className="text-indigo-400 font-semibold hover:underline">
-              Go to Login
-            </Link>
-          </div>
-        </GlassCard>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+        {msg && (
+          <Alert tone={msg.type} onDismiss={() => setMsg(null)}>
+            {msg.text}
+          </Alert>
+        )}
+        <TextField
+          label="Email"
+          type="email"
+          icon={<Mail />}
+          autoComplete="email"
+          placeholder="you@university.edu"
+          autoFocus
+          error={errors.email?.message}
+          {...register("email", { required: "Enter your email", validate: (v) => EMAIL_PATTERN.test(v.trim()) || "Enter a valid email address" })}
+        />
+        <Button type="submit" size="lg" loading={isSubmitting} className="w-full">
+          Send reset link
+        </Button>
+      </form>
+    </AuthLayout>
   );
 };
