@@ -52,6 +52,7 @@ EXPOSE 8000
 
 # Model loading takes a while on first boot, hence the generous start period
 HEALTHCHECK --interval=15s --timeout=10s --start-period=180s --retries=5 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/', timeout=8)" || exit 1
+  CMD python -c "import os, urllib.request; urllib.request.urlopen('http://localhost:%s/api/v1/' % os.getenv('PORT', '8000'), timeout=8)" || exit 1
 
-CMD ["python", "-m", "uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Hosted platforms (Railway, Render, Fly.io) assign the port via $PORT; default to 8000.
+CMD ["sh", "-c", "exec python -m uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
